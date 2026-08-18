@@ -519,7 +519,7 @@ curl -X POST http://localhost:3000/api/telegram/configure \
 
 ## WebSocket Events
 
-Connect to the WebSocket at `ws://<host>:3000?user=<username>`.
+Connect to the WebSocket at `ws://<host>:13000?user=<username>` (or `wss` when TLS is terminated in front of the app; container-internal port is 3000).
 
 ### Server → Client Messages
 
@@ -654,7 +654,7 @@ If any step before the database replacement fails (Dropbox unavailable, no backu
 ```bash
 docker run -d \
   --name hrt \
-  -p 3000:3000 \
+  -p 13000:3000 \
   -v ./data:/app/data \
   -e RESTORE_LATEST_BACKUP=true \
   -e BACKUP_DROPBOX_REFRESH_TOKEN=your_token_here \
@@ -673,7 +673,7 @@ To run the app in HTTP-only mode (e.g., when handling SSL termination at a rever
 # Docker
 docker run -d \
   --name hrt \
-  -p 3000:3000 \
+  -p 13000:3000 \
   -v ./data:/app/data \
   -e PORT=3000 \
   -e TLS_MODE=off \
@@ -689,7 +689,8 @@ services:
   household-replacement-tracker:
     build: .
     container_name: household-replacement-tracker
-    network_mode: host
+    ports:
+      - "${HRT_HOST_PORT:-13000}:3000"
     environment:
       - ADMIN_USER=${ADMIN_USER:-admin}
       - ADMIN_PASS=${ADMIN_PASS:-admin}
@@ -700,13 +701,13 @@ services:
     restart: unless-stopped
 ```
 
-When `TLS_MODE=off`, the server listens on plain HTTP only. Configure your reverse proxy to terminate SSL and forward traffic to the app.
+When `TLS_MODE=off`, the server listens on plain HTTP only. Configure your reverse proxy to terminate SSL and forward traffic to the app (e.g. host port `13000`).
 
 #### Example: Caddy Reverse Proxy
 
 ```
 your-domain.com {
-  reverse_proxy localhost:3000
+  reverse_proxy localhost:13000
 }
 ```
 
@@ -721,7 +722,7 @@ server {
     ssl_certificate_key /path/to/key.pem;
 
     location / {
-        proxy_pass http://localhost:3000;
+        proxy_pass http://localhost:13000;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
@@ -839,7 +840,7 @@ docker build -t household-replacement-tracker:latest .
 ```bash
 docker run -d \
   --name hrt \
-  -p 3000:3000 \
+  -p 13000:3000 \
   -v ./data:/app/data \
   -e PORT=3000 \
   -e ADMIN_USER=myadmin \
@@ -852,7 +853,7 @@ docker run -d \
 |------|-------------|
 | `-d` | Run in detached (background) mode |
 | `--name hrt` | Assign a name to the container |
-| `-p 3000:3000` | Map host port 3000 to container port 3000 |
+| `-p 13000:3000` | Map host port 13000 to container port 3000 |
 | `-v ./data:/app/data` | Persist SQLite database on the host |
 | `--restart unless-stopped` | Auto-restart on crash or docker daemon restart |
 
@@ -867,7 +868,8 @@ services:
   household-replacement-tracker:
     build: .
     container_name: household-replacement-tracker
-    network_mode: host
+    ports:
+      - "${HRT_HOST_PORT:-13000}:3000"
     environment:
       - ADMIN_USER=${ADMIN_USER:-admin}
       - ADMIN_PASS=${ADMIN_PASS:-admin}

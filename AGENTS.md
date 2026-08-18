@@ -91,8 +91,6 @@ Curl against `http://localhost:3000`; note `TLS_MODE` defaults to `auto`
 
 ## Gotchas (don't step in these)
 
-- `certs/upload-server/` (Python cert uploader) has **no auth** — compose
-  `tools` profile, stop after use.
 - Restore-on-boot takes a `hrt_pre_restore_*.sqlite` safety backup and rolls
   back if DB init fails after restore — preserve that behavior when touching
   `backup.js` / startup sequence in `server/index.js` (`startServer()`).

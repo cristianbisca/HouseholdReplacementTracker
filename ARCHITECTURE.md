@@ -45,12 +45,9 @@ HouseholdReplacementTracker/
 ├── certs/                   # TLS certs + Let's Encrypt scripts
 │   ├── cert.pem / key.pem   # Active certs
 │   ├── generate-cert.sh     # Self-signed cert generator
-│   ├── setup-letsencrypt.sh # Let's Encrypt setup
-│   └── upload-server/       # Temporary web-based cert uploader (Python)
-│       ├── Dockerfile
-│       └── upload.py
+│   └── setup-letsencrypt.sh # Let's Encrypt setup
 ├── Dockerfile               # Multi-stage build, non-root user, healthcheck
-├── docker-compose.yml       # Main service + optional cert-uploader (tools profile)
+├── docker-compose.yml       # Main service, port-mapped (host 13000 → container 3000)
 ├── .env.example             # Config template
 ├── .dockerignore
 ├── .gitignore
@@ -210,8 +207,8 @@ Controlled by `TLS_MODE` env (`auto` default, or `off`).
   `openssl` (CN from `TLS_CN` env or first LAN IPv4; 10-year validity, with SAN).
 - Cert paths overridable via `TLS_CERT` / `TLS_KEY`.
 - Let's Encrypt: `certs/setup-letsencrypt.sh`.
-- Temporary web cert uploader: `certs/upload-server/` (Python, opt-in `tools`
-  compose profile, **no auth** — stop after use).
+- In the standard deployment `TLS_MODE=off` and TLS is terminated by an
+  external reverse proxy (e.g. nginx) instead.
 
 ## 10. Backup & Restore (`backup.js`)
 
@@ -264,9 +261,9 @@ Controlled by `TLS_MODE` env (`auto` default, or `off`).
 
 - **Dockerfile**: multi-stage, `node:18-alpine`, runs as non-root `appuser`,
   includes a healthcheck.
-- **docker-compose.yml**: main service on `network_mode: host`, port 3000;
-  data persisted in external volumes (`hrt-data`, `hrt-certs`); optional
-  cert-uploader under the `tools` profile.
+- **docker-compose.yml**: main service on a bridge network with port mapping
+  `${HRT_HOST_PORT:-13000}:3000`; TLS terminated externally (nginx); data
+  persisted in the external `hrt-data` volume.
 - **CORS**: `Access-Control-Allow-Origin: *` (for local-network access).
 - **Caching**: all `.js`/`.css`/`.html` served with `no-cache, no-store,
   must-revalidate` to avoid stale assets after updates.
@@ -293,6 +290,5 @@ Controlled by `TLS_MODE` env (`auto` default, or `off`).
   (default `Europe/Bucharest`), not the host's local time.
 - **`RESTORE_LATEST_BACKUP` is one-shot** — set it, let it restore, then set it
   back to `false` (it runs on every boot while true).
-- **Cert uploader has no auth** — only run it temporarily, then stop it.
 - **`BUILD_TIMESTAMP`** is hardcoded at the top of `server/index.js` (bump it on
   releases to verify deployed builds).

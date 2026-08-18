@@ -4,7 +4,8 @@ services:
   household-replacement-tracker:
     build: .
     container_name: household-replacement-tracker
-    network_mode: host
+    ports:
+      - "${HRT_HOST_PORT:-13000}:3000"
     environment:
       - ADMIN_USER=${ADMIN_USER:-admin}
       - ADMIN_PASS=${ADMIN_PASS:-admin}
@@ -21,23 +22,10 @@ services:
       - RESTORE_LATEST_BACKUP=${RESTORE_LATEST_BACKUP:-false}
     volumes:
       - hrt-data:/app/data
-      - hrt-certs:/app/certs
     restart: unless-stopped
-
-  # Web-based cert uploader - deploy temporarily to upload cPanel certs.
-  # Only starts when explicitly enabled via --profile tools or COMPOSE_PROFILES=tools
-  # IMPORTANT: Stop and remove this container after uploading (no auth!)!
-  cert-uploader:
-    build: ./certs/upload-server
-    container_name: hrt-cert-uploader
-    volumes:
-      - hrt-certs:/certs
-    ports:
-      - "8081:8080"
-    profiles: ["tools"]
+    # Note: with TLS_MODE=off the app serves plain HTTP; terminate TLS in your
+    # reverse proxy (e.g. nginx) and proxy WebSocket upgrades through.
 
 volumes:
   hrt-data:
-    external: true
-  hrt-certs:
     external: true
