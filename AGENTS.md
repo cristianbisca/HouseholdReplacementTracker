@@ -96,6 +96,7 @@ Curl against `http://localhost:3000`; note `TLS_MODE` defaults to `auto`
   `backup.js` / startup sequence in `server/index.js` (`startServer()`).
 - Cron: daily notification `0 8 * * *`, backup per `BACKUP_SCHEDULE`
   (default `0 2 * * *`).
-- Static/CORS: `Access-Control-Allow-Origin: *` is intentional (LAN app).
+- Static/CORS: no CORS headers by default (same-origin SPA); `CORS_ORIGINS`
+  (comma-separated) opts specific external origins in.
 - Graceful shutdown (SIGINT/SIGTERM) saves the DB and closes WebSockets —
   keep it working.

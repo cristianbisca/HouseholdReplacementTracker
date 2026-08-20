@@ -256,6 +256,7 @@ Controlled by `TLS_MODE` env (`auto` default, or `off`).
 | `BACKUP_RETENTION_DAYS` | `30` | Retention |
 | `BACKUP_SCHEDULE` | `0 2 * * *` | Backup cron |
 | `RESTORE_LATEST_BACKUP` | `false` | One-shot restore on boot |
+| `CORS_ORIGINS` | _(empty)_ | Comma-separated extra origins allowed cross-origin; empty = no CORS headers |
 
 ## 13. Deployment
 
@@ -264,7 +265,8 @@ Controlled by `TLS_MODE` env (`auto` default, or `off`).
 - **docker-compose.yml**: main service on a bridge network with port mapping
   `${HRT_HOST_PORT:-13000}:3000`; TLS terminated externally (nginx); data
   persisted in the external `hrt-data` volume.
-- **CORS**: `Access-Control-Allow-Origin: *` (for local-network access).
+- **CORS**: no CORS headers by default (the SPA is served same-origin); set
+  `CORS_ORIGINS` to allow specific external origins.
 - **Caching**: all `.js`/`.css`/`.html` served with `no-cache, no-store,
   must-revalidate` to avoid stale assets after updates.
 

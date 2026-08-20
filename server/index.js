@@ -1,4 +1,4 @@
-const BUILD_TIMESTAMP = '2026-08-18T17:09:55Z';
+const BUILD_TIMESTAMP = '2026-08-20T18:17:30Z';
 
 const express = require('express');
 const http = require('http');
@@ -93,6 +93,28 @@ const wss = new WebSocket.Server({ server });
 
 // --- Middleware ---
 app.use(express.json());
+
+// --- Security Headers ---
+// CSP: the SPA uses inline onclick= handlers and inline style= attributes,
+// which require 'unsafe-inline'; nonces cannot be applied to event handlers.
+app.use((req, res, next) => {
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; " +
+    "script-src 'self' 'unsafe-inline'; " +
+    "style-src 'self' 'unsafe-inline'; " +
+    "img-src 'self' data:; " +
+    "font-src 'self' data:; " +
+    "connect-src 'self' ws: wss:; " +
+    "object-src 'none'; " +
+    "base-uri 'self'; " +
+    "form-action 'self'; " +
+    "frame-ancestors 'none'"
+  );
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  next();
+});
 app.use(express.static(path.join(__dirname, '..', 'public'), {
   setHeaders: (res, filePath) => {
     // No-cache for all assets to prevent stale files after updates
@@ -104,11 +126,22 @@ app.use(express.static(path.join(__dirname, '..', 'public'), {
   }
 }));
 
-// --- CORS Headers (for local network access) ---
+// --- CORS Headers ---
+// The SPA is served same-origin, so no CORS is needed by default. Set
+// CORS_ORIGINS (comma-separated list) to allow specific external origins.
+const CORS_ORIGINS = (process.env.CORS_ORIGINS || '')
+  .split(',')
+  .map(o => o.trim())
+  .filter(Boolean);
+
 app.use((req, res, next) => {
-  res.header('Access-Control-Allow-Origin', '*');
-  res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  const origin = req.headers.origin;
+  if (origin && CORS_ORIGINS.includes(origin)) {
+    res.header('Access-Control-Allow-Origin', origin);
+    res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+    res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.header('Vary', 'Origin');
+  }
   if (req.method === 'OPTIONS') return res.sendStatus(200);
   next();
 });
