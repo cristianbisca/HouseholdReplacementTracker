@@ -70,6 +70,12 @@ Curl against `http://localhost:3000`; note `TLS_MODE` defaults to `auto`
 ### Frontend
 - Keep it framework-free. All frontend logic lives in `public/js/app.js`;
   static assets are served with no-cache headers, so no build/rebuild steps.
+- CSP is strict (no `unsafe-inline`): never add inline event handlers
+  (`onclick=`) or inline `style=` attributes to markup. Use
+  `data-action` attributes + the delegated click handler in `app.js`
+  (`handleDataActionClick`), and CSSOM (`el.style.x = ...`) for dynamic
+  styles. Initial-hidden elements use the `.hidden` class (no `!important`,
+  it must stay overridable by CSSOM and at the end of `styles.css`).
 - State arrives two ways: REST (initial + actions) and WebSocket `state_update`
   (full item list on connect) + event broadcasts. New UI mutations should go
   through the same REST endpoints and let WS events drive other tabs.

@@ -618,6 +618,11 @@
     dom.emptyState.style.display = 'none';
 
     dom.itemsGrid.innerHTML = state.filteredItems.map(item => renderItemCard(item)).join('');
+
+    // Set progress bar widths via CSSOM (CSP blocks inline style attributes)
+    dom.itemsGrid.querySelectorAll('.progress-bar-fill').forEach(el => {
+      el.style.width = el.dataset.pct + '%';
+    });
   }
 
   function renderItemCard(item) {
@@ -649,7 +654,7 @@
       cardContent += `
         <div class="progress-container">
           <div class="progress-bar-bg">
-            <div class="progress-bar-fill ${getProgressClass(pct)}" style="width: ${pct}%"></div>
+            <div class="progress-bar-fill ${getProgressClass(pct)}" data-pct="${pct}"></div>
           </div>
           <div class="progress-label">
             <span>${Math.round(pct)}% used</span>
@@ -679,14 +684,14 @@
     cardContent += '<div class="card-actions">';
     
     if (item.usage_enabled && item.usage_interval_value) {
-      cardContent += `<button class="usage-add-btn" data-item-id="${item.id}" onclick="event.stopPropagation(); openUsageModal('${item.id}')">+ Add Usage</button>`;
+      cardContent += `<button class="usage-add-btn" data-item-id="${item.id}" data-action="add-usage">+ Add Usage</button>`;
     }
     
-    cardContent += `<button class="replace-btn" data-item-id="${item.id}" onclick="event.stopPropagation(); openReplacementModal('${item.id}')">✓ Replaced Today</button>`;
+    cardContent += `<button class="replace-btn" data-item-id="${item.id}" data-action="replace-today">✓ Replaced Today</button>`;
     cardContent += '</div>';
 
     return `
-      <div class="item-card ${statusInfo.cardClass}" data-item-id="${item.id}" onclick="showDetailView('${item.id}')">
+      <div class="item-card ${statusInfo.cardClass}" data-item-id="${item.id}" data-action="show-item">
         ${cardContent}
       </div>
     `;
@@ -803,10 +808,10 @@
     let actionsHTML = '';
     
     if (item.usage_enabled && item.usage_interval_value) {
-      actionsHTML += `<button class="btn btn-primary" onclick="openUsageModal('${item.id}')">+ Add Usage</button>`;
+      actionsHTML += `<button class="btn btn-primary" data-item-id="${item.id}" data-action="add-usage">+ Add Usage</button>`;
     }
     
-    actionsHTML += `<button class="btn btn-success" onclick="openReplacementModal('${item.id}')">✓ Replaced Today</button>`;
+    actionsHTML += `<button class="btn btn-success" data-item-id="${item.id}" data-action="replace-today">✓ Replaced Today</button>`;
     dom.detailActions.innerHTML = actionsHTML;
 
     // Render details info
@@ -976,7 +981,51 @@
   }
 
   // --- Event Handlers ---
+  // Delegated clicks for dynamically rendered elements (data-action attribute).
+  // closest() means the innermost action wins, so buttons inside cards
+  // don't also trigger the card's own action.
+  function handleDataActionClick(event) {
+    const target = event.target.closest('[data-action]');
+    if (!target) return;
+
+    const itemId = target.dataset.itemId;
+    switch (target.dataset.action) {
+      case 'show-item':
+        showDetailView(itemId);
+        break;
+      case 'show-item-popup':
+        closeDayPopup();
+        showDetailView(itemId);
+        break;
+      case 'add-usage':
+        openUsageModal(itemId);
+        break;
+      case 'replace-today':
+        openReplacementModal(itemId);
+        break;
+      case 'open-day':
+        openDayPopup(
+          parseInt(target.dataset.year, 10),
+          parseInt(target.dataset.month, 10),
+          parseInt(target.dataset.date, 10)
+        );
+        break;
+      case 'close-day-popup':
+        closeDayPopup();
+        break;
+    }
+  }
+
   function setupEventListeners() {
+    // Delegated actions (list cards, calendar, day popup)
+    document.addEventListener('click', handleDataActionClick);
+
+    // "Add First Item" button in empty state
+    const addFirstItemBtn = document.getElementById('addFirstItemBtn');
+    if (addFirstItemBtn) {
+      addFirstItemBtn.addEventListener('click', () => openModal('itemModal'));
+    }
+
     // Filter tabs
     dom.filterNav.addEventListener('click', (e) => {
       if (e.target.classList.contains('filter-tab')) {
@@ -1310,15 +1359,15 @@
       for (const item of eventsToRender) {
         const statusClass = getCalendarEventStatusClass(item);
         const shortName = shortenItemNameForCalendar(item.name);
-        eventsHtml += `<div class="calendar-event ${statusClass}" onclick="event.stopPropagation(); showDetailView('${item.id}')" title="${escapeHtml(item.name)}">${shortName}</div>`;
+        eventsHtml += `<div class="calendar-event ${statusClass}" data-item-id="${item.id}" data-action="show-item" title="${escapeHtml(item.name)}">${shortName}</div>`;
       }
       
       if (events.length > maxShow) {
-        eventsHtml += `<div class="calendar-more" onclick="event.stopPropagation(); openDayPopup(${year}, ${date.getMonth()}, ${date.getDate()})">+${events.length - maxShow} more</div>`;
+        eventsHtml += `<div class="calendar-more" data-year="${year}" data-month="${date.getMonth()}" data-date="${date.getDate()}" data-action="open-day">+${events.length - maxShow} more</div>`;
       }
 
       return `
-        <div class="${classes.join(' ')}" onclick="openDayPopup(${year}, ${date.getMonth()}, ${date.getDate()})">
+        <div class="${classes.join(' ')}" data-year="${year}" data-month="${date.getMonth()}" data-date="${date.getDate()}" data-action="open-day">
           <div class="calendar-day-header">${day}</div>
           <div class="calendar-events">${eventsHtml}</div>
         </div>
@@ -1409,7 +1458,7 @@
         <div class="calendar-day-popup">
           <div class="calendar-day-popup-header">
             <h3 id="calendarPopupTitle"></h3>
-            <button class="calendar-day-popup-close" onclick="closeDayPopup()">&times;</button>
+            <button class="calendar-day-popup-close" data-action="close-day-popup">&times;</button>
           </div>
           <div class="calendar-day-popup-body" id="calendarPopupBody"></div>
         </div>
@@ -1433,7 +1482,7 @@
       popupBody.innerHTML = events.map(({ item, statusClass }) => {
         const statusText = getItemStatus(item).text;
         return `
-          <div class="calendar-popup-event" onclick="closeDayPopup(); showDetailView('${item.id}');">
+          <div class="calendar-popup-event" data-item-id="${item.id}" data-action="show-item-popup">
             <div class="calendar-popup-event-dot ${statusClass}"></div>
             <div class="calendar-popup-event-info">
               <div class="calendar-popup-event-name">${escapeHtml(item.name)}</div>
@@ -1535,11 +1584,5 @@
     init();
   }
 
-  // Expose necessary functions globally for inline event handlers
-  window.openModal = openModal;
-  window.showDetailView = showDetailView;
-  window.openReplacementModal = openReplacementModal;
-  window.openUsageModal = openUsageModal;
-  window.openDayPopup = openDayPopup;
 
 })();

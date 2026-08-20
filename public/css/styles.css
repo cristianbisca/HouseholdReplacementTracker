@@ -1157,7 +1157,6 @@ body {
 /* --- Utility Classes --- */
 .text-muted { color: var(--color-text-muted); }
 .text-center { text-align: center; }
-.hidden { display: none !important; }
 .sr-only {
   position: absolute;
   width: 1px;
@@ -1519,3 +1518,8 @@ body {
     font-size: 0.7rem;
   }
 }
+
+/* Hidden utility kept at the end so it wins over element display rules.
+   No !important: JS toggles visibility via CSSOM (el.style.display). */
+.hidden { display: none; }
+.mt-8 { margin-top: 8px; }

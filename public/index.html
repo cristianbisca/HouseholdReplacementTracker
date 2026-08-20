@@ -26,7 +26,7 @@
           <input type="password" id="loginPassword" name="password" required autocomplete="current-password" placeholder="Enter password">
         </div>
         
-        <div class="login-error" id="loginError" style="display: none;"></div>
+        <div class="login-error hidden" id="loginError"></div>
         
         <button type="submit" class="btn btn-primary btn-login" id="loginBtn">Sign In</button>
       </form>
@@ -81,16 +81,16 @@
         <div class="items-grid" id="itemsGrid">
           <!-- Item cards will be rendered here -->
         </div>
-        <div class="empty-state" id="emptyState" style="display: none;">
+        <div class="empty-state hidden" id="emptyState">
           <div class="empty-icon">📋</div>
           <h2>No items tracked yet</h2>
           <p>Add your first item to start tracking replacements</p>
-          <button class="btn btn-primary" onclick="openModal('itemModal')">Add First Item</button>
+          <button class="btn btn-primary" id="addFirstItemBtn">Add First Item</button>
         </div>
       </div>
       
       <!-- Calendar Container -->
-      <div class="calendar-container" id="calendarContainer" style="display: none;">
+      <div class="calendar-container hidden" id="calendarContainer">
         <div class="calendar-header">
           <button class="calendar-nav-btn" id="prevMonthBtn">◀</button>
           <h2 class="calendar-title" id="calendarTitle"></h2>
@@ -130,7 +130,7 @@
             </div>
           </section>
 
-          <section class="detail-section" id="partSection" style="display: none;">
+            <section class="detail-section hidden" id="partSection">
             <h3>🔧 Part Information</h3>
             <div class="part-info-grid" id="partInfoGrid">
               <!-- Part info populated dynamically -->
@@ -237,7 +237,7 @@
             </label>
           </div>
 
-          <div class="usage-fields" id="usageFields" style="display: none;">
+          <div class="usage-fields hidden" id="usageFields">
             <div class="form-row">
               <div class="form-group">
                 <label for="itemUsageInterval">Reset After</label>
@@ -364,7 +364,7 @@
       <div class="modal-body">
         <div class="settings-info-box" id="telegramInfoBox">
           <p><strong>Get daily notifications</strong> when items are due or overdue via Telegram.</p>
-          <p class="text-muted" style="margin-top: 8px;">Notifications are sent automatically every day at 8:00 AM.</p>
+          <p class="text-muted mt-8">Notifications are sent automatically every day at 8:00 AM.</p>
         </div>
 
         <!-- Status Indicator -->
@@ -394,12 +394,12 @@
         </form>
 
         <!-- Disable button (shown when configured) -->
-        <div class="modal-footer" id="telegramDisableFooter" style="display: none;">
+            <div class="modal-footer hidden" id="telegramDisableFooter">
           <button type="button" class="btn btn-danger" id="disableTelegramBtn">Disable Notifications</button>
         </div>
 
         <!-- Due Items Preview -->
-        <div class="due-items-preview" id="dueItemsPreview" style="display: none;">
+          <div class="due-items-preview hidden" id="dueItemsPreview">
           <h3>📋 Current Due Items</h3>
           <div id="dueItemsList"></div>
         </div>

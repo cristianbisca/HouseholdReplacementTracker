@@ -269,6 +269,10 @@ Controlled by `TLS_MODE` env (`auto` default, or `off`).
   `CORS_ORIGINS` to allow specific external origins.
 - **Caching**: all `.js`/`.css`/`.html` served with `no-cache, no-store,
   must-revalidate` to avoid stale assets after updates.
+- **Security headers** (set in `server/index.js` on every response):
+  strict CSP (no `unsafe-inline`; `connect-src` scoped to the request's
+  `Host` for `ws:`/`wss:`), `X-Frame-Options: DENY`,
+  `X-Content-Type-Options: nosniff`.
 
 ## 14. Frontend (`public/`)
 

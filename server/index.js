@@ -1,4 +1,4 @@
-const BUILD_TIMESTAMP = '2026-08-20T18:17:30Z';
+const BUILD_TIMESTAMP = '2026-08-20T18:47:14Z';
 
 const express = require('express');
 const http = require('http');
@@ -95,17 +95,20 @@ const wss = new WebSocket.Server({ server });
 app.use(express.json());
 
 // --- Security Headers ---
-// CSP: the SPA uses inline onclick= handlers and inline style= attributes,
-// which require 'unsafe-inline'; nonces cannot be applied to event handlers.
+// CSP: no 'unsafe-inline' (the SPA uses delegated data-action clicks and
+// CSSOM style changes only). connect-src allows WebSocket upgrades to the
+// same host the page was loaded from (ws:// for LAN HTTP, wss:// for HTTPS).
 app.use((req, res, next) => {
+  // Sanitize the Host header before interpolating it into the policy
+  const host = (req.headers.host || 'localhost').replace(/[^a-zA-Z0-9.:_-]/g, '') || 'localhost';
   res.setHeader(
     'Content-Security-Policy',
     "default-src 'self'; " +
-    "script-src 'self' 'unsafe-inline'; " +
-    "style-src 'self' 'unsafe-inline'; " +
+    "script-src 'self'; " +
+    "style-src 'self'; " +
     "img-src 'self' data:; " +
     "font-src 'self' data:; " +
-    "connect-src 'self' ws: wss:; " +
+    `connect-src 'self' ws://${host} wss://${host}; ` +
     "object-src 'none'; " +
     "base-uri 'self'; " +
     "form-action 'self'; " +
