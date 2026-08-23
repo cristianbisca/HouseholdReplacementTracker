@@ -1,4 +1,4 @@
-const BUILD_TIMESTAMP = '2026-08-20T18:47:14Z';
+const BUILD_TIMESTAMP = '2026-08-23T18:16:33Z';
 
 const express = require('express');
 const http = require('http');
@@ -154,7 +154,13 @@ const clients = new Map();
 
 wss.on('connection', (ws, req) => {
   const url = new URL(req.url, 'http://localhost');
-  const user = url.searchParams.get('user') || 'anonymous';
+  const token = url.searchParams.get('token');
+  const session = auth.validateToken(token);
+  if (!session) {
+    ws.close(4401, 'Unauthorized');
+    return;
+  }
+  const user = url.searchParams.get('user') || session.user;
   const clientId = `${user}-${Date.now()}`;
 
   clients.set(clientId, { ws, user });

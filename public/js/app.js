@@ -431,7 +431,8 @@
   // --- WebSocket Connection ---
   function connectWebSocket() {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}`;
+    const tokenParam = state.authToken ? `?token=${encodeURIComponent(state.authToken)}` : '';
+    const wsUrl = `${protocol}//${window.location.host}${tokenParam}`;
     
     state.ws = new WebSocket(wsUrl);
 
