@@ -827,7 +827,7 @@ sudo systemctl start hrt
 
 ### Docker Deployment
 
-A production-ready `Dockerfile` is included in the repository. It uses a **multi-stage build** with Node.js 18 Alpine, runs as a **non-root user**, and includes a **health check**.
+A production-ready `Dockerfile` is included in the repository. It uses a **multi-stage build** with Node.js 22 Alpine, runs as a **non-root user**, and includes a **health check**.
 
 #### Build the Image
 
@@ -932,7 +932,7 @@ docker push dockerhub-username/household-replacement-tracker:latest
 
 | Property | Value |
 |----------|-------|
-| Base image | `node:18-alpine` |
+| Base image | `node:22-alpine` |
 | Multi-stage build | Yes (builder + runtime stages) |
 | Non-root user | `appuser` in `appgroup` |
 | Health check | `/api/health` endpoint every 30s |

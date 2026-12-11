@@ -11,7 +11,7 @@ Dropbox backup. Single admin user, bearer-token auth.
 
 ## Tech Stack & Conventions
 
-- Node.js 18, **CommonJS** (`require`/`module.exports`) — do NOT introduce ESM or TypeScript.
+- Node.js 22, **CommonJS** (`require`/`module.exports`) — do NOT introduce ESM or TypeScript.
 - Backend: Express 4 in `server/`. No framework, no build step, no test suite.
 - DB: SQLite via **sql.js** (in-memory, persisted to `data/hrt.db`).
 - Frontend: vanilla HTML/CSS/JS in `public/` (IIFE pattern in `public/js/app.js`) — no framework, no bundler.

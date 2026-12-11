@@ -8,7 +8,7 @@
 
 | Layer      | Technology |
 |------------|------------|
-| Runtime    | Node.js 18 (Alpine in Docker) |
+| Runtime    | Node.js 22 (Alpine in Docker) |
 | Backend    | Express 4 |
 | Database   | SQLite via **sql.js** (in-memory, persisted to file) |
 | Auth       | Bearer-token sessions (in-memory), bcrypt password hashing |
@@ -260,7 +260,7 @@ Controlled by `TLS_MODE` env (`auto` default, or `off`).
 
 ## 13. Deployment
 
-- **Dockerfile**: multi-stage, `node:18-alpine`, runs as non-root `appuser`,
+- **Dockerfile**: multi-stage, `node:22-alpine`, runs as non-root `appuser`,
   includes a healthcheck.
 - **docker-compose.yml**: main service on a bridge network with port mapping
   `${HRT_HOST_PORT:-13000}:3000`; TLS terminated externally (nginx); data
