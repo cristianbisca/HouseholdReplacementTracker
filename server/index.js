@@ -1,4 +1,4 @@
-const BUILD_TIMESTAMP = '2026-12-11T11:18:29Z';
+const BUILD_TIMESTAMP = '2026-12-16T12:55:07Z';
 
 const express = require('express');
 const http = require('http');
@@ -557,16 +557,23 @@ app.get('/api/backup/list', auth.requireAuth, (req, res) => {
     });
 });
 
-// Serve index.html for all non-API routes (SPA fallback)
-app.get('*', (req, res) => {
-  if (!req.path.startsWith('/api')) {
-    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-    res.setHeader('Pragma', 'no-cache');
-    res.setHeader('Expires', '0');
-    res.sendFile(path.join(__dirname, '..', 'public', 'index.html'));
-  } else {
-    res.status(404).json({ success: false, error: 'API endpoint not found' });
-  }
+// Serve the SPA shell only at exactly '/'. The SPA has no client-side
+// routing (list/calendar views are in-page toggles), so every other path
+// is a dead route: respond 404 instead of 200 + index.html. This also
+// stops signature-path fuzzing (e.g. /@fs/etc/passwd, /swagger.json)
+// from tripping 2xx-based attack alerts.
+app.get('/', (req, res) => {
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  res.sendFile(path.join(__dirname, '..', 'public', 'index.html'));
+});
+
+// 404 catch-all for everything not matched above (unknown /api/* routes
+// and unknown non-API paths). Preserves the previous API 404 message.
+app.use((req, res) => {
+  const error = req.path.startsWith('/api') ? 'API endpoint not found' : 'Not found';
+  res.status(404).json({ success: false, error });
 });
 
 // --- Server Startup ---

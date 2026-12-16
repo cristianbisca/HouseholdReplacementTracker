@@ -174,8 +174,13 @@ All responses use the shape `{ success: boolean, data?: any, error?: string }`.
 | POST   | `/api/backup/run` | Trigger manual backup |
 | GET    | `/api/backup/list` | List backups |
 
-### SPA fallback
-`GET *` (non-`/api`) → serves `public/index.html` with no-cache headers.
+### SPA shell + 404 catch-all
+The SPA has no client-side routing, so only `GET /` serves `public/index.html`
+(no-cache headers). Every other unmatched path — API or not — gets a
+`404 {success:false, error}` JSON response (unknown `/api/*` keeps the
+"API endpoint not found" message). Unknown paths intentionally do NOT get
+200 + index.html: that previously handed signature-path fuzzers a 2xx on
+attack-signature probes (see homelab runbook, 2026-12-16 incident).
 
 ## 7. WebSocket (realtime sync)
 
