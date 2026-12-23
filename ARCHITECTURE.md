@@ -11,7 +11,7 @@
 | Runtime    | Node.js 22 (Alpine in Docker) |
 | Backend    | Express 4 |
 | Database   | SQLite via **sql.js** (in-memory, persisted to file) |
-| Auth       | Bearer-token sessions (in-memory), bcrypt password hashing |
+| Auth       | OIDC SSO via authentik — vendored `lib/express-sso.js` middleware (openid-client v5) |
 | Realtime   | `ws` WebSocket server |
 | Scheduling | `node-cron` (v4) |
 | Cloud backup | `dropbox` SDK |
@@ -20,8 +20,9 @@
 | TLS        | Node `https`, self-signed or Let's Encrypt |
 | Deployment | Docker (multi-stage) + docker-compose |
 
-**Dependencies** (`package.json`): `bcrypt`, `dropbox`, `express`, `node-cron`,
-`sql.js`, `uuid`, `ws`.
+**Dependencies** (`package.json`): `dropbox`, `express`, `node-cron`,
+`openid-client` (PINNED v5 — v6+ breaks the middleware), `sql.js`, `uuid`, `ws`.
+(`bcrypt` removed 2026-12-23 with the legacy login.)
 
 **Scripts:**
 - `npm start` → `node server/index.js`
@@ -31,10 +32,11 @@
 
 ```
 HouseholdReplacementTracker/
+├── lib/                     # Vendored libraries (never edited locally)
+│   └── express-sso.js       # OIDC SSO middleware (bsk-sso-middleware v1.1.0)
 ├── server/                  # Backend (CommonJS)
 │   ├── index.js             # Express app, routes, WebSocket, cron, TLS, startup
 │   ├── database.js          # sql.js layer: schema, CRUD, date/usage logic
-│   ├── auth.js              # Session auth (login/validate/logout/middleware)
 │   ├── telegram.js          # Telegram bot + daily due-item notifications
 │   └── backup.js            # Dropbox backup/restore + retention cleanup
 ├── public/                  # Frontend (static, served by Express)
@@ -126,17 +128,31 @@ Default settings seeded on first run: `app_name`, `default_time_interval_value`
   `days_until_due`, `is_overdue`, and `usage_percentage` on every load so status
   is always current.
 
-## 5. Authentication (`auth.js`)
+## 5. Authentication (`lib/express-sso.js` — SSO-only)
 
-- **Single admin user** from env: `ADMIN_USER` (default `admin`), `ADMIN_PASS`
-  (default `admin`). Password is bcrypt-hashed at startup (`initAuth()`).
-- **Bearer-token sessions** stored in an in-memory `Map` (lost on restart).
-- **Token**: 32 random bytes (hex).
-- **TTL**: 30 days with **sliding expiry** (each valid request refreshes it).
-- **Cleanup**: expired sessions purged hourly.
-- **Middleware**: `requireAuth` (blocks with 401 + `requiresAuth: true`),
-  `optionalAuth` (sets `req.user` if valid, never blocks).
-- Client sends `Authorization: Bearer <token>`.
+- **SSO-only** since 2026-12-23: auth is delegated to **authentik** (OIDC
+  authorization-code flow, PKCE S256 + one-time state + nonce). The legacy
+  `server/auth.js` (bcrypt admin/password, Bearer sessions) was **removed**.
+- Middleware vendored from `bsk-sso-middleware` (repo) — **never edit the copy**;
+  re-sync per the middleware README's sync rule.
+- **Env**: `OIDC_ISSUER_URL` (per-app discovery URL
+  `https://auth.bsk-software.ro/application/o/hrt`), `OIDC_CLIENT_ID`,
+  `OIDC_CLIENT_SECRET`. Missing = fail-soft: server runs, SSO routes 503.
+- **Sessions**: opaque tokens (32 random bytes, hex) in an in-memory `Map`;
+  **7-day absolute TTL** (user decision; no sliding); lost on restart.
+- **Token transport**: `X-HRT-Token` header for API calls; `?token=` query for
+  WebSocket; frontend stores it as `hrt_auth_token` in localStorage.
+- **Routes** (mounted at `/api/auth`): `GET /login`, `GET /callback`,
+  `GET /status` (public); `GET /session`, `POST /logout` (protected).
+- **Middleware**: `sso.authenticate` on every protected route (401
+  `{error, loginUrl}` when invalid); WS uses `sso.getSession(token)`.
+- **Redirect-URI allowlist** (strict, derived via `trust proxy` headers —
+  `app.set('trust proxy', 1)` is required behind NPM):
+  `https://hrt.bsk-software.ro`, `http://192.168.66.51:13000`,
+  `http://localhost:3000` (dev) — each with `/api/auth/callback`.
+- **Full SSO logout**: frontend navigates to `logoutUrl` (IdP end-session) from
+  `/api/auth/status` after `POST /logout`; requires the authentik provider's
+  Invalidation flow = `default-invalidation-flow`.
 
 ## 6. API Endpoints
 
@@ -145,14 +161,14 @@ All responses use the shape `{ success: boolean, data?: any, error?: string }`.
 ### Public
 | Method | Path | Purpose |
 |--------|------|---------|
-| POST | `/api/auth/login` | `{username, password}` → `{token}` |
-| POST | `/api/auth/logout` | Invalidate token |
-| GET  | `/api/auth/verify` | Check token validity |
-| GET  | `/api/health` | Status, client count, uptime |
+| GET  | `/api/auth/login` | Start OIDC flow (302 to authentik) |
+| GET  | `/api/auth/callback` | OIDC redirect target (middleware) |
+| GET  | `/api/auth/status` | `{authRequired, sso, configured, loginUrl, logoutUrl}` |
+| GET  | `/api/health` | Status, client count, uptime, `ssoConfigured` |
 | GET  | `/api/version` | Build timestamp |
 | GET  | `/api/telegram/status` | Telegram config status |
 
-### Protected (`auth.requireAuth`)
+### Protected (`sso.authenticate`, `X-HRT-Token` header)
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET    | `/api/items` | List all items |
@@ -185,14 +201,17 @@ attack-signature probes (see homelab runbook, 2026-12-16 incident).
 ## 7. WebSocket (realtime sync)
 
 - Server: `ws` attached to the HTTP(S) server.
-- Connect: `ws://host/ws?user=<name>` (or `wss` when TLS active).
+- Connect: `ws://host?token=<session-token>` (or `wss` when TLS active).
+  Unauthenticated → close code **4401** (valid RFC-6455 application code —
+  never use invalid codes like 401; `ws.close()` with one throws).
 - On connect, server pushes `{type:'state_update', payload:{items}}`.
 - Client → server: `ping` → `pong`.
 - Server → clients (broadcast, excluding sender where relevant):
   - `item_created`, `item_updated`, `item_deleted`
   - `replacement_recorded`, `usage_incremented`
   - `client_disconnected`
-- Clients tracked in a `Map` keyed by `${user}-${timestamp}`.
+- Clients tracked in a `Map` keyed by `${username}-${timestamp}` (username
+  from the SSO session).
 
 ## 8. Scheduling (node-cron v4)
 
@@ -231,14 +250,13 @@ Controlled by `TLS_MODE` env (`auto` default, or `off`).
 
 ## 11. Startup Sequence (`startServer()` in `index.js`)
 
-1. `auth.initAuth()` — hash admin password.
-2. If `RESTORE_LATEST_BACKUP=true` → `backup.restoreLatestBackup()` (with safety
+1. If `RESTORE_LATEST_BACKUP=true` → `backup.restoreLatestBackup()` (with safety
    backup + rollback on failure).
-3. `db.initDatabase()` — load/create SQLite, create tables, seed settings, save.
-4. `telegram.initTelegram()`.
-5. Start HTTP/HTTPS server on `PORT` (default 3000), bound to `0.0.0.0`.
-6. Start 30s periodic DB save.
-7. Start cron jobs (daily notification + backup).
+2. `db.initDatabase()` — load/create SQLite, create tables, seed settings, save.
+3. `telegram.initTelegram()`.
+4. Start HTTP/HTTPS server on `PORT` (default 3000), bound to `0.0.0.0`.
+5. Start 30s periodic DB save.
+6. Start cron jobs (daily notification + backup).
 
 **Graceful shutdown** on `SIGINT`/`SIGTERM`: save DB, close WebSockets, close server.
 
@@ -246,8 +264,9 @@ Controlled by `TLS_MODE` env (`auto` default, or `off`).
 
 | Var | Default | Purpose |
 |-----|---------|---------|
-| `ADMIN_USER` | `admin` | Admin username |
-| `ADMIN_PASS` | `admin` | Admin password |
+| `OIDC_ISSUER_URL` | _(empty)_ | Per-app authentik discovery URL (REQUIRED — fail-soft 503 without it) |
+| `OIDC_CLIENT_ID` | _(empty)_ | authentik "HRT" provider client ID |
+| `OIDC_CLIENT_SECRET` | _(empty)_ | authentik "HRT" provider client secret |
 | `PORT` | `3000` | Listen port |
 | `TLS_MODE` | `auto` | `auto` / `off` |
 | `TLS_CERT` / `TLS_KEY` | `certs/cert.pem` / `certs/key.pem` | Cert paths |
@@ -285,7 +304,7 @@ Controlled by `TLS_MODE` env (`auto` default, or `off`).
 - Two views: **List** (search/filter, status badges) and **Calendar** (month grid
   with due-date events + day popups).
 - Status derived from `days_until_due`: overdue / due-today / due-soon / ok.
-- Uses the REST API (Bearer token) and the WebSocket for live updates.
+- Uses the REST API (`X-HRT-Token` header) and the WebSocket for live updates.
 - Modals for item create/edit, replacement logging, usage increment, settings,
   Telegram config, and backup management.
 

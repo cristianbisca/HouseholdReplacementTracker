@@ -7,8 +7,11 @@ services:
     ports:
       - "${HRT_HOST_PORT:-13000}:3000"
     environment:
-      - ADMIN_USER=${ADMIN_USER:-admin}
-      - ADMIN_PASS=${ADMIN_PASS:-admin}
+      # SSO (OIDC — authentik) — REQUIRED; values come from Portainer stack Env.
+      # Register the redirect URIs in the authentik "hrt" app (see README).
+      - OIDC_ISSUER_URL=${OIDC_ISSUER_URL:-}
+      - OIDC_CLIENT_ID=${OIDC_CLIENT_ID:-}
+      - OIDC_CLIENT_SECRET=${OIDC_CLIENT_SECRET:-}
       - PORT=3000
       - TLS_MODE=off
       # Backup configuration

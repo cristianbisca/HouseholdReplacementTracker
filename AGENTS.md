@@ -7,7 +7,8 @@ Guidance for AI agents working in this repo. Full reference: `ARCHITECTURE.md`.
 Self-hosted, local-first web app for tracking household item replacements
 (filters, batteries, oil). Dual-interval tracking (time-based + usage counter),
 WebSocket real-time sync across devices on the LAN, Telegram reminders,
-Dropbox backup. Single admin user, bearer-token auth.
+Dropbox backup. **SSO-only auth** via authentik (OIDC) — no local credentials
+since 2026-12-23.
 
 ## Tech Stack & Conventions
 
@@ -15,7 +16,7 @@ Dropbox backup. Single admin user, bearer-token auth.
 - Backend: Express 4 in `server/`. No framework, no build step, no test suite.
 - DB: SQLite via **sql.js** (in-memory, persisted to `data/hrt.db`).
 - Frontend: vanilla HTML/CSS/JS in `public/` (IIFE pattern in `public/js/app.js`) — no framework, no bundler.
-- Dependencies are fixed: `bcrypt`, `dropbox`, `express`, `node-cron`, `sql.js`, `uuid`, `ws`. Do not add new dependencies without explicit approval.
+- Dependencies: `dropbox`, `express`, `node-cron`, `openid-client` (**pinned v5** — v6+ breaks the vendored middleware), `sql.js`, `uuid`, `ws`. Do not add new dependencies without explicit approval. (`bcrypt` was removed 2026-12-23 with the legacy login.)
 
 ## Commands
 
@@ -26,8 +27,8 @@ npm install      # install deps
 ```
 
 There is no lint, typecheck, or test command. Verify changes by running
-`npm start` and exercising endpoints (login at `/api/auth/login` first;
-default creds `admin`/`admin`, overridable via `ADMIN_USER`/`ADMIN_PASS`).
+`npm start` and exercising endpoints (auth is SSO — browser login via
+`/api/auth/login` → authentik; API calls use the `X-HRT-Token` header).
 Curl against `http://localhost:3000`; note `TLS_MODE` defaults to `auto`
 (HTTP still works via generated self-signed cert).
 
@@ -37,7 +38,7 @@ Curl against `http://localhost:3000`; note `TLS_MODE` defaults to `auto`
 |------|----------------|
 | `server/index.js` | Express app, all REST routes, WebSocket server, cron jobs, TLS setup, startup sequence. `BUILD_TIMESTAMP` hardcoded at top — **bump it on every release**. |
 | `server/database.js` | sql.js layer: schema, all CRUD, date/usage calculations, `recordReplacement`, `incrementUsage`, `saveDatabase`. |
-| `server/auth.js` | Bearer-token sessions (in-memory Map), bcrypt, `requireAuth` / `optionalAuth` middleware. |
+| `lib/express-sso.js` | **Vendored** OIDC SSO middleware (bsk-sso-middleware v1.1.0) — never edit locally; re-sync per the middleware repo's sync rule. |
 | `server/telegram.js` | Telegram bot, daily due-item notifications with dedupe. |
 | `server/backup.js` | Dropbox backup/restore, retention cleanup, boot-restore with rollback. |
 | `public/index.html` + `public/js/app.js` + `public/css/styles.css` | Entire SPA: list + calendar views, modals, REST + WS client. |
@@ -80,9 +81,16 @@ Curl against `http://localhost:3000`; note `TLS_MODE` defaults to `auto`
   (full item list on connect) + event broadcasts. New UI mutations should go
   through the same REST endpoints and let WS events drive other tabs.
 
-### Auth / Sessions
-- Sessions are an in-memory `Map` — server restart logs everyone out.
-  Don't "fix" this by persisting tokens without explicit approval.
+### Auth / Sessions (SSO)
+- SSO-only since 2026-12-23: authentik OIDC via the vendored `lib/express-sso.js`
+  (env `OIDC_ISSUER_URL` / `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET`; missing =
+  fail-soft 503). Protected routes use `sso.authenticate`; the token rides in
+  the `X-HRT-Token` header (API) / `?token=` (WebSocket).
+- Sessions are an in-memory Map with 7-day **absolute** TTL — server restart
+  logs everyone out. Don't "fix" this by persisting tokens without explicit approval.
+- Sign-out is a **full SSO logout**: frontend navigates to `logoutUrl` (IdP
+  end-session) from `/api/auth/status` after `POST /logout`.
+- Do not reintroduce local username/password auth without explicit approval.
 
 ### Config
 - All configuration is via environment variables (see `.env.example` and

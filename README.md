@@ -70,9 +70,9 @@ A **local-first**, self-hosted web application for tracking household item repla
 - Fully responsive UI that works on phones, tablets, and desktops.
 
 ### Authentication
-- Token-based authentication with login UI.
-- Configurable admin credentials via environment variables.
-- 30-day session tokens with sliding expiry.
+- Single sign-on (SSO) via **authentik** (OIDC) — password + TOTP MFA handled by the IdP.
+- No local credentials: the legacy admin/password login was removed 2026-12-23.
+- 7-day app sessions (absolute); sign-out ends the SSO session too (full logout).
 - All API routes protected (except health, version, and auth endpoints).
 
 ### Local-First & Private
@@ -124,7 +124,7 @@ A **local-first**, self-hosted web application for tracking household item repla
 | **Database** | SQLite via sql.js (JavaScript SQLite) |
 | **Real-Time** | WebSocket via `ws` library |
 | **Scheduling** | `node-cron` for daily notification jobs |
-| **Authentication** | Token-based sessions with `bcrypt` password hashing |
+| **Authentication** | OIDC SSO via authentik (`openid-client` v5 + vendored `express-sso` middleware) |
 | **Frontend** | Vanilla JavaScript (no framework) |
 | **Styling** | Pure CSS with CSS Custom Properties |
 | **UUID Generation** | `uuid` v1 library |
@@ -150,10 +150,11 @@ HouseholdReplacementTracker/
 │   │   └── styles.css       # All application styles (mobile-first responsive)
 │   └── js/
 │       └── app.js           # Frontend application logic (IIFE pattern)
+├── lib/
+│   └── express-sso.js       # Vendored OIDC SSO middleware (bsk-sso-middleware v1.1.0)
 └── server/
     ├── index.js             # Express server, REST API routes, WebSocket handler
     ├── database.js          # Database initialization, CRUD operations, query helpers
-    ├── auth.js              # Authentication module (token sessions, bcrypt)
     └── telegram.js          # Telegram bot integration (notifications, reminders)
 ```
 
@@ -186,19 +187,22 @@ This installs the following dependencies:
 - `sql.js` — SQLite compiled to JavaScript/WebAssembly
 - `ws` — WebSocket library for real-time communication
 - `uuid` — UUID v1 generator for unique record IDs
-- `bcrypt` — Password hashing for authentication
+- `openid-client` — OIDC client for SSO (PINNED to v5 — v6+ breaks the vendored middleware)
 - `node-cron` — Scheduled task execution (daily Telegram notifications)
 
 ### 3. Configure Environment Variables
 
-Set the admin credentials via environment variables:
+HRT is **SSO-only** (authentik). Set the OIDC client via environment variables
+(see `.env.example` for the full list and the authentik app-registration steps):
 
 ```bash
-export ADMIN_USER=myadmin        # Default: admin
-export ADMIN_PASS=securepass     # Default: admin
+export OIDC_ISSUER_URL=https://auth.bsk-software.ro/application/o/hrt
+export OIDC_CLIENT_ID=...
+export OIDC_CLIENT_SECRET=...
 ```
 
 Or create a `.env` file (recommended for Docker deployment — see [Deployment](#deployment)).
+Missing values = fail-soft: the server runs, but all logins answer 503.
 
 ### 4. Start the Server
 
@@ -225,7 +229,7 @@ Network: http://192.168.1.x:3000
 
 - **Locally**: Open `http://localhost:3000` in your browser
 - **On the network**: Open `http://<server-ip>:3000` from any device on the same local network
-- **Login** with the configured `ADMIN_USER` and `ADMIN_PASS` credentials
+- **Login** via **Sign in with BSK** — the authentik flow (password + TOTP)
 
 ---
 
@@ -289,31 +293,47 @@ Click the calendar icon in the header to switch from list view to calendar view:
 
 ## Authentication
 
-The application uses token-based authentication with bcrypt-hashed passwords.
+The application is **SSO-only**: authentication is delegated to **authentik**
+(OIDC authorization-code flow with PKCE) via the vendored `lib/express-sso.js`
+middleware (from the `bsk-sso-middleware` repo). The legacy admin/password
+login (`server/auth.js`) was removed on 2026-12-23.
 
 ### How It Works
 
-1. User logs in via the login UI with `ADMIN_USER` / `ADMIN_PASS` credentials
-2. Server validates credentials and returns a 64-character random session token
-3. Token is stored in browser `localStorage` and sent as `Authorization: Bearer <token>` header
-4. Sessions expire after **30 days** of inactivity (sliding expiry — each valid request resets the timer)
-5. Expired sessions are cleaned up hourly on the server
+1. User clicks **Sign in with BSK** → redirected to authentik (password + TOTP MFA)
+2. authentik redirects back to `/api/auth/callback` with an authorization code
+3. The middleware exchanges the code and creates an opaque in-app session token
+4. The browser lands on `/` with `#sso_token=<token>` — the frontend stores it in
+   `localStorage` (`hrt_auth_token`) and strips the fragment
+5. API calls carry the token in the `X-HRT-Token` header; WebSocket connections
+   pass it as `?token=<token>`
+6. Sessions expire after **7 days** (absolute); sessions are in-memory — a server
+   restart logs everyone out
 
-### Credentials
+### Configuration
 
-Admin credentials are set via environment variables:
+| Variable | Description |
+|----------|-------------|
+| `OIDC_ISSUER_URL` | Per-app authentik discovery URL: `https://auth.bsk-software.ro/application/o/hrt` (NOT the instance root) |
+| `OIDC_CLIENT_ID` | Client ID of the authentik "HRT" OAuth2/OpenID Provider (Confidential) |
+| `OIDC_CLIENT_SECRET` | Client secret — paste directly into the target (Portainer stack Env), never through chat |
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `ADMIN_USER` | `admin` | Admin username |
-| `ADMIN_PASS` | `admin` | Admin password (hashed with bcrypt at startup) |
+Redirect URIs must be registered in the authentik app AND match the middleware
+allowlist (strict): `https://hrt.bsk-software.ro/api/auth/callback`,
+`http://192.168.66.51:13000/api/auth/callback`, `http://localhost:3000/api/auth/callback` (dev).
 
-**⚠️ Important**: Change the default credentials in production!
+### Sign-Out
+
+Logout destroys the app session (`POST /api/auth/logout`) and then navigates the
+browser to the IdP end-session endpoint (`logoutUrl` from `/api/auth/status`) —
+a **full SSO logout**: the next login in any app re-runs password + TOTP.
+This requires the authentik provider's Invalidation flow = `default-invalidation-flow`
+(see the middleware README).
 
 ### Session Management
 
 - Sessions are stored in-memory and reset on server restart
-- Logout invalidates the current session token server-side
+- Logout invalidates the current session token server-side + ends the IdP session
 - Multiple browsers/devices can each have their own active session
 
 ---
@@ -346,7 +366,7 @@ The application can send automated replacement reminders via Telegram.
 ```bash
 curl -X POST http://localhost:3000/api/telegram/configure \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer YOUR_TOKEN" \
+  -H "X-HRT-Token: YOUR_TOKEN" \
   -d '{
     "bot_token": "123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11",
     "chat_id": "123456789"
@@ -375,7 +395,7 @@ To disable Telegram notifications, use the **Disable** button in the Telegram se
 
 ```bash
 curl -X POST http://localhost:3000/api/telegram/disable \
-  -H "Authorization: Bearer YOUR_TOKEN"
+  -H "X-HRT-Token: YOUR_TOKEN"
 ```
 
 ---
@@ -413,15 +433,17 @@ All API endpoints (except auth, health, and version) return JSON in the format:
 { "success": false, "error": "Error message" }
 ```
 
-Protected routes require the `Authorization: Bearer <token>` header.
+Protected routes require the `X-HRT-Token: <session-token>` header.
 
-### Authentication
+### Authentication (SSO — provided by lib/express-sso.js)
 
 | Method | Endpoint | Description | Auth |
 |--------|----------|-------------|------|
-| `POST` | `/api/auth/login` | Login with username/password | None |
+| `GET` | `/api/auth/login` | Start the OIDC login flow (redirects to authentik) | None |
+| `GET` | `/api/auth/callback` | OIDC redirect target (handled by the middleware) | None |
+| `GET` | `/api/auth/status` | SSO status + loginUrl/logoutUrl for the frontend | None |
+| `GET` | `/api/auth/session` | Current session info (token validation) | Required |
 | `POST` | `/api/auth/logout` | Invalidate current session | Required |
-| `GET` | `/api/auth/verify` | Verify current session token | Required |
 
 ### Items
 
@@ -465,22 +487,19 @@ Protected routes require the `Authorization: Bearer <token>` header.
 
 ### Example: Login
 
-```bash
-curl -X POST http://localhost:3000/api/auth/login \
-  -H "Content-Type: application/json" \
-  -d '{
-    "username": "admin",
-    "password": "admin"
-  }'
-# Response: { "success": true, "data": { "token": "a1b2c3..." } }
-```
+There is no API login — authentication is browser-based SSO. Open the app,
+click **Sign in with BSK**, complete the authentik flow (password + TOTP);
+the session token arrives in the page fragment (`#sso_token=…`) and is picked
+up by the frontend. For API/script access, grab a token the same way (browser
+DevTools → Application → Local Storage → `hrt_auth_token`) and send it as
+`X-HRT-Token`.
 
 ### Example: Create an Item
 
 ```bash
 curl -X POST http://localhost:3000/api/items \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer YOUR_TOKEN" \
+  -H "X-HRT-Token: YOUR_TOKEN" \
   -d '{
     "name": "Fridge Water Filter",
     "category": "appliance",
@@ -496,7 +515,7 @@ curl -X POST http://localhost:3000/api/items \
 ```bash
 curl -X POST http://localhost:3000/api/items/<item-id>/replace \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer YOUR_TOKEN" \
+  -H "X-HRT-Token: YOUR_TOKEN" \
   -d '{
     "notes": "Replaced during monthly maintenance",
     "replaced_by": "John"
@@ -508,7 +527,7 @@ curl -X POST http://localhost:3000/api/items/<item-id>/replace \
 ```bash
 curl -X POST http://localhost:3000/api/telegram/configure \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer YOUR_TOKEN" \
+  -H "X-HRT-Token: YOUR_TOKEN" \
   -d '{
     "bot_token": "123456:ABC-DEF...",
     "chat_id": "123456789"
@@ -519,7 +538,7 @@ curl -X POST http://localhost:3000/api/telegram/configure \
 
 ## WebSocket Events
 
-Connect to the WebSocket at `ws://<host>:13000?user=<username>` (or `wss` when TLS is terminated in front of the app; container-internal port is 3000).
+Connect to the WebSocket at `ws://<host>:13000?token=<session-token>` (or `wss` when TLS is terminated in front of the app; container-internal port is 3000). The token is the SSO session token (`hrt_auth_token`); unauthenticated connections are rejected with close code 4401.
 
 ### Server → Client Messages
 
@@ -609,8 +628,9 @@ The application uses SQLite with three main tables:
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `PORT` | `3000` | HTTP server port |
-| `ADMIN_USER` | `admin` | Admin username for login |
-| `ADMIN_PASS` | `admin` | Admin password (hashed with bcrypt) |
+| `OIDC_ISSUER_URL` | (empty) | Per-app authentik discovery URL — REQUIRED for login (fail-soft 503 without it) |
+| `OIDC_CLIENT_ID` | (empty) | authentik "HRT" provider client ID |
+| `OIDC_CLIENT_SECRET` | (empty) | authentik "HRT" provider client secret |
 | `TLS_MODE` | `auto` | TLS mode: `auto` (use or generate certs), `off` (HTTP only) |
 | `TLS_CERT` | `/app/certs/cert.pem` | Path to TLS certificate file |
 | `TLS_KEY` | `/app/certs/key.pem` | Path to TLS private key file |
@@ -677,8 +697,9 @@ docker run -d \
   -v ./data:/app/data \
   -e PORT=3000 \
   -e TLS_MODE=off \
-  -e ADMIN_USER=myadmin \
-  -e ADMIN_PASS=securepass \
+  -e OIDC_ISSUER_URL=https://auth.bsk-software.ro/application/o/hrt \
+  -e OIDC_CLIENT_ID=your_client_id \
+  -e OIDC_CLIENT_SECRET=your_client_secret \
   --restart unless-stopped \
   household-replacement-tracker:latest
 ```
@@ -692,8 +713,9 @@ services:
     ports:
       - "${HRT_HOST_PORT:-13000}:3000"
     environment:
-      - ADMIN_USER=${ADMIN_USER:-admin}
-      - ADMIN_PASS=${ADMIN_PASS:-admin}
+      - OIDC_ISSUER_URL=${OIDC_ISSUER_URL:-}
+      - OIDC_CLIENT_ID=${OIDC_CLIENT_ID:-}
+      - OIDC_CLIENT_SECRET=${OIDC_CLIENT_SECRET:-}
       - PORT=3000
       - TLS_MODE=off
     volumes:
@@ -812,8 +834,9 @@ WorkingDirectory=/path/to/HouseholdReplacementTracker
 ExecStart=/usr/bin/node server/index.js
 Restart=on-failure
 Environment=PORT=3000
-Environment=ADMIN_USER=myadmin
-Environment=ADMIN_PASS=securepass
+Environment=OIDC_ISSUER_URL=https://auth.bsk-software.ro/application/o/hrt
+Environment=OIDC_CLIENT_ID=your_client_id
+Environment=OIDC_CLIENT_SECRET=your_client_secret
 
 [Install]
 WantedBy=multi-user.target
@@ -843,8 +866,9 @@ docker run -d \
   -p 13000:3000 \
   -v ./data:/app/data \
   -e PORT=3000 \
-  -e ADMIN_USER=myadmin \
-  -e ADMIN_PASS=securepass \
+  -e OIDC_ISSUER_URL=https://auth.bsk-software.ro/application/o/hrt \
+  -e OIDC_CLIENT_ID=your_client_id \
+  -e OIDC_CLIENT_SECRET=your_client_secret \
   --restart unless-stopped \
   household-replacement-tracker:latest
 ```
@@ -871,8 +895,9 @@ services:
     ports:
       - "${HRT_HOST_PORT:-13000}:3000"
     environment:
-      - ADMIN_USER=${ADMIN_USER:-admin}
-      - ADMIN_PASS=${ADMIN_PASS:-admin}
+      - OIDC_ISSUER_URL=${OIDC_ISSUER_URL:-}
+      - OIDC_CLIENT_ID=${OIDC_CLIENT_ID:-}
+      - OIDC_CLIENT_SECRET=${OIDC_CLIENT_SECRET:-}
       - PORT=3000
     volumes:
       - hrt-data:/app/data
@@ -890,11 +915,13 @@ docker volume create hrt-data
 docker compose up -d
 ```
 
-You can also set credentials via a `.env` file in the project root:
+You can also set the SSO credentials via a `.env` file in the project root
+(see `.env.example`):
 
 ```
-ADMIN_USER=myadmin
-ADMIN_PASS=securepass
+OIDC_ISSUER_URL=https://auth.bsk-software.ro/application/o/hrt
+OIDC_CLIENT_ID=your_client_id
+OIDC_CLIENT_SECRET=your_client_secret
 ```
 
 #### Push to a Registry

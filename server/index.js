@@ -1,4 +1,4 @@
-const BUILD_TIMESTAMP = '2026-12-16T12:55:07Z';
+const BUILD_TIMESTAMP = '2026-12-23T04:45:46Z';
 
 const express = require('express');
 const http = require('http');
@@ -10,10 +10,14 @@ const path = require('path');
 const cron = require('node-cron');
 const db = require('./database');
 const telegram = require('./telegram');
-const auth = require('./auth');
 const backup = require('./backup');
 
 const app = express();
+
+// Behind NPM (reverse proxy): req.protocol/req.get('host') must reflect the
+// original client request (X-Forwarded-Proto/Host) — the SSO middleware
+// derives redirect URIs from these.
+app.set('trust proxy', 1);
 
 // --- TLS/HTTPS Configuration ---
 // Controlled by TLS_MODE env var: 'auto' (default) or 'off'
@@ -142,12 +146,41 @@ app.use((req, res, next) => {
   if (origin && CORS_ORIGINS.includes(origin)) {
     res.header('Access-Control-Allow-Origin', origin);
     res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-    res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-HRT-Token');
     res.header('Vary', 'Origin');
   }
   if (req.method === 'OPTIONS') return res.sendStatus(200);
   next();
 });
+
+// --- SSO (OIDC — authentik) ---
+// SSO-only build: the legacy admin/admin login (server/auth.js) was REMOVED
+// 2026-12-23 (same decision as LND). Auth layer = lib/express-sso.js (vendored
+// from the bsk-sso-middleware repo, v1.1.0 — never edit the copy).
+// Required env: OIDC_ISSUER_URL, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET.
+// Missing config = fail-soft: server runs, SSO routes answer 503 (health stays up).
+const { createSso } = require('../lib/express-sso');
+
+const sso = createSso({
+  issuerUrl: process.env.OIDC_ISSUER_URL || '',
+  clientId: process.env.OIDC_CLIENT_ID || '',
+  clientSecret: process.env.OIDC_CLIENT_SECRET || '',
+  tokenHeader: 'X-HRT-Token',
+  scopes: 'openid profile email',
+  // 7 days, absolute (user decision 2026-12-23; same as LND — the middleware
+  // has no sliding expiry; the authentik cookie carries the 45-day window)
+  sessionTtlMs: 7 * 24 * 60 * 60 * 1000,
+  redirectUris: [
+    'https://hrt.bsk-software.ro/api/auth/callback',
+    'http://192.168.66.51:13000/api/auth/callback',
+    'http://localhost:3000/api/auth/callback', // local dev only
+  ],
+  log: (m) => console.log('[SSO]', m),
+  logError: (m) => console.error('[SSO]', m),
+  onLogin: (user) => console.log(`[SSO] login ok: ${user.username} (${user.sub})`),
+});
+
+console.log('[SSO] configured: ' + (sso.configured ? 'YES' : 'NO - set OIDC_ISSUER_URL / OIDC_CLIENT_ID / OIDC_CLIENT_SECRET'));
 
 // --- WebSocket Connection Management ---
 const clients = new Map();
@@ -155,12 +188,14 @@ const clients = new Map();
 wss.on('connection', (ws, req) => {
   const url = new URL(req.url, 'http://localhost');
   const token = url.searchParams.get('token');
-  const session = auth.validateToken(token);
+  // SSO-only: every WS connection must carry a valid session token (4401 is a
+  // valid RFC-6455 application close code — keep it that way)
+  const session = sso.getSession(token);
   if (!session) {
     ws.close(4401, 'Unauthorized');
     return;
   }
-  const user = url.searchParams.get('user') || session.user;
+  const user = session.user.username || session.user.sub;
   const clientId = `${user}-${Date.now()}`;
 
   clients.set(clientId, { ws, user });
@@ -215,55 +250,15 @@ function broadcast(message, excludeClientId = null) {
   }
 }
 
-// --- Auth Routes (public) ---
-
-// Login
-app.post('/api/auth/login', (req, res) => {
-  try {
-    const { username, password } = req.body;
-    if (!username || !password) {
-      return res.status(400).json({ success: false, error: 'Username and password required' });
-    }
-
-    const token = auth.login(username, password);
-    if (!token) {
-      return res.status(401).json({ success: false, error: 'Invalid credentials' });
-    }
-
-    res.json({ success: true, data: { token } });
-  } catch (error) {
-    console.error('Error during login:', error);
-    res.status(500).json({ success: false, error: 'Login failed' });
-  }
-});
-
-// Logout
-app.post('/api/auth/logout', (req, res) => {
-  try {
-    const authHeader = req.headers.authorization || '';
-    const token = authHeader.replace('Bearer ', '');
-
-    auth.logout(token);
-    res.json({ success: true });
-  } catch (error) {
-    console.error('Error during logout:', error);
-    res.status(500).json({ success: false, error: 'Logout failed' });
-  }
-});
-
-// Verify current session
-app.get('/api/auth/verify', (req, res) => {
-  const authHeader = req.headers.authorization || '';
-  const token = authHeader.replace('Bearer ', '');
-
-  const session = auth.validateToken(token);
-  res.json({ success: !!session });
-});
+// --- SSO Routes (lib/express-sso, mounted at /api/auth) ---
+// Public:    GET /api/auth/login | /api/auth/callback | /api/auth/status
+// Protected: GET /api/auth/session | POST /api/auth/logout (by the middleware itself)
+app.use('/api/auth', sso.router);
 
 // --- API Routes (protected) ---
 
 // Get all items
-app.get('/api/items', auth.requireAuth, (req, res) => {
+app.get('/api/items', sso.authenticate, (req, res) => {
   try {
     const items = db.getAllItems();
     res.json({ success: true, data: items });
@@ -274,7 +269,7 @@ app.get('/api/items', auth.requireAuth, (req, res) => {
 });
 
 // Get single item
-app.get('/api/items/:id', auth.requireAuth, (req, res) => {
+app.get('/api/items/:id', sso.authenticate, (req, res) => {
   try {
     const item = db.getItemById(req.params.id);
     if (!item) {
@@ -288,7 +283,7 @@ app.get('/api/items/:id', auth.requireAuth, (req, res) => {
 });
 
 // Create new item
-app.post('/api/items', auth.requireAuth, (req, res) => {
+app.post('/api/items', sso.authenticate, (req, res) => {
   try {
     const item = db.createItem(req.body);
     
@@ -305,7 +300,7 @@ app.post('/api/items', auth.requireAuth, (req, res) => {
 });
 
 // Update item
-app.put('/api/items/:id', auth.requireAuth, (req, res) => {
+app.put('/api/items/:id', sso.authenticate, (req, res) => {
   try {
     const item = db.updateItem(req.params.id, req.body);
     if (!item) {
@@ -325,7 +320,7 @@ app.put('/api/items/:id', auth.requireAuth, (req, res) => {
 });
 
 // Delete item
-app.delete('/api/items/:id', auth.requireAuth, (req, res) => {
+app.delete('/api/items/:id', sso.authenticate, (req, res) => {
   try {
     const item = db.getItemById(req.params.id);
     if (!item) {
@@ -347,7 +342,7 @@ app.delete('/api/items/:id', auth.requireAuth, (req, res) => {
 });
 
 // Record replacement (One-Tap Reset)
-app.post('/api/items/:id/replace', auth.requireAuth, (req, res) => {
+app.post('/api/items/:id/replace', sso.authenticate, (req, res) => {
   try {
     const { notes, replaced_by } = req.body;
     
@@ -369,7 +364,7 @@ app.post('/api/items/:id/replace', auth.requireAuth, (req, res) => {
 });
 
 // Increment usage counter
-app.post('/api/items/:id/usage', auth.requireAuth, (req, res) => {
+app.post('/api/items/:id/usage', sso.authenticate, (req, res) => {
   try {
     const { amount } = req.body;
     
@@ -395,7 +390,7 @@ app.post('/api/items/:id/usage', auth.requireAuth, (req, res) => {
 });
 
 // Get replacement history for an item
-app.get('/api/items/:id/history', auth.requireAuth, (req, res) => {
+app.get('/api/items/:id/history', sso.authenticate, (req, res) => {
   try {
     const history = db.getReplacementHistory(req.params.id);
     res.json({ success: true, data: history });
@@ -406,7 +401,7 @@ app.get('/api/items/:id/history', auth.requireAuth, (req, res) => {
 });
 
 // Get settings
-app.get('/api/settings', auth.requireAuth, (req, res) => {
+app.get('/api/settings', sso.authenticate, (req, res) => {
   try {
     const settings = db.getSettings();
     res.json({ success: true, data: settings });
@@ -417,7 +412,7 @@ app.get('/api/settings', auth.requireAuth, (req, res) => {
 });
 
 // Update setting
-app.put('/api/settings/:key', auth.requireAuth, (req, res) => {
+app.put('/api/settings/:key', sso.authenticate, (req, res) => {
   try {
     db.updateSetting(req.params.key, req.body.value);
     const settings = db.getSettings();
@@ -439,7 +434,8 @@ app.get('/api/health', (req, res) => {
     data: { 
       status: 'ok', 
       clients: clients.size,
-      uptime: process.uptime() 
+      uptime: process.uptime(),
+      ssoConfigured: sso.configured
     } 
   });
 });
@@ -458,7 +454,7 @@ app.get('/api/telegram/status', (req, res) => {
 });
 
 // Configure Telegram bot
-app.post('/api/telegram/configure', auth.requireAuth, (req, res) => {
+app.post('/api/telegram/configure', sso.authenticate, (req, res) => {
   try {
     const { bot_token, chat_id } = req.body;
     
@@ -475,7 +471,7 @@ app.post('/api/telegram/configure', auth.requireAuth, (req, res) => {
 });
 
 // Disable Telegram notifications
-app.post('/api/telegram/disable', auth.requireAuth, (req, res) => {
+app.post('/api/telegram/disable', sso.authenticate, (req, res) => {
   try {
     telegram.disableTelegram();
     res.json({ success: true, data: telegram.getStatus() });
@@ -486,7 +482,7 @@ app.post('/api/telegram/disable', auth.requireAuth, (req, res) => {
 });
 
 // Test Telegram connection
-app.post('/api/telegram/test', auth.requireAuth, (req, res) => {
+app.post('/api/telegram/test', sso.authenticate, (req, res) => {
   telegram.testConnection()
     .then((result) => {
       res.json({ success: true, data: result });
@@ -497,7 +493,7 @@ app.post('/api/telegram/test', auth.requireAuth, (req, res) => {
 });
 
 // Get due items report
-app.get('/api/telegram/due-items', auth.requireAuth, (req, res) => {
+app.get('/api/telegram/due-items', sso.authenticate, (req, res) => {
   try {
     const report = telegram.getDueItems();
     res.json({ success: true, data: report });
@@ -508,7 +504,7 @@ app.get('/api/telegram/due-items', auth.requireAuth, (req, res) => {
 });
 
 // Manual trigger notification
-app.post('/api/telegram/notify', auth.requireAuth, (req, res) => {
+app.post('/api/telegram/notify', sso.authenticate, (req, res) => {
   telegram.sendDailyNotification()
     .then((result) => {
       res.json({ success: true, data: result });
@@ -525,7 +521,7 @@ app.post('/api/telegram/notify', auth.requireAuth, (req, res) => {
 // --- Backup API Routes ---
 
 // Get backup status
-app.get('/api/backup/status', auth.requireAuth, (req, res) => {
+app.get('/api/backup/status', sso.authenticate, (req, res) => {
   try {
     const status = backup.getStatus();
     res.json({ success: true, data: status });
@@ -536,7 +532,7 @@ app.get('/api/backup/status', auth.requireAuth, (req, res) => {
 });
 
 // Trigger manual backup
-app.post('/api/backup/run', auth.requireAuth, (req, res) => {
+app.post('/api/backup/run', sso.authenticate, (req, res) => {
   backup.performBackup()
     .then((result) => {
       res.json({ success: true, data: result });
@@ -547,7 +543,7 @@ app.post('/api/backup/run', auth.requireAuth, (req, res) => {
 });
 
 // List all backups
-app.get('/api/backup/list', auth.requireAuth, (req, res) => {
+app.get('/api/backup/list', sso.authenticate, (req, res) => {
   backup.listBackups()
     .then((result) => {
       res.json({ success: true, data: result });
@@ -581,9 +577,6 @@ const PORT = process.env.PORT || 3000;
 
 async function startServer() {
   try {
-    // Initialize auth
-    auth.initAuth();
-
     // Restore from latest backup if enabled (MUST happen before database init)
     const rawRestoreEnv = process.env.RESTORE_LATEST_BACKUP;
     console.log('[Startup] === RESTORE DIAGNOSTICS ===');

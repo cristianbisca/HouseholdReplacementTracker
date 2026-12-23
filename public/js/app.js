@@ -6,6 +6,19 @@
 (function() {
   'use strict';
 
+  // --- SSO callback pickup (#sso_token=… / #sso_error=… from the OIDC redirect) ---
+  // Runs before init()/checkAuth so a post-login page load finds the token.
+  // The fragment never reaches the server; strip it from the address bar.
+  (function consumeSsoFragment() {
+    if (!window.location.hash || window.location.hash.length < 2) return;
+    const params = new URLSearchParams(window.location.hash.slice(1));
+    const token = params.get('sso_token');
+    if (token) localStorage.setItem('hrt_auth_token', token);
+    const err = params.get('sso_error');
+    if (err) sessionStorage.setItem('hrt_sso_error', err);
+    history.replaceState(null, '', window.location.pathname + window.location.search);
+  })();
+
   // --- State Management ---
   const state = {
     items: [],
@@ -22,6 +35,7 @@
     telegramStatus: null,
     authToken: localStorage.getItem('hrt_auth_token') || '',
     authenticated: false,
+    ssoLogoutUrl: null, // IdP end-session endpoint (from /api/auth/status)
     // Calendar state
     calendarYear: new Date().getFullYear(),
     calendarMonth: new Date().getMonth() // 0-indexed
@@ -31,11 +45,11 @@
   async function checkAuth() {
     if (state.authToken) {
       try {
-        const response = await fetch('/api/auth/verify', {
-          headers: { 'Authorization': `Bearer ${state.authToken}` }
+        // /api/auth/session is the protected SSO session endpoint (200 = valid)
+        const response = await fetch('/api/auth/session', {
+          headers: { 'X-HRT-Token': state.authToken }
         });
-        const data = await response.json();
-        if (data.success) {
+        if (response.ok) {
           state.authenticated = true;
           hideLoginOverlay();
           return true;
@@ -54,6 +68,18 @@
   function showLoginOverlay() {
     const overlay = document.getElementById('loginOverlay');
     if (overlay) overlay.style.display = 'flex';
+    const errorEl = document.getElementById('loginError');
+    if (errorEl) {
+      const err = sessionStorage.getItem('hrt_sso_error');
+      if (err) {
+        errorEl.textContent = 'SSO login failed: ' + err;
+        errorEl.classList.remove('hidden');
+        sessionStorage.removeItem('hrt_sso_error');
+      } else {
+        errorEl.textContent = '';
+        errorEl.classList.add('hidden');
+      }
+    }
   }
 
   function hideLoginOverlay() {
@@ -61,73 +87,43 @@
     if (overlay) overlay.style.display = 'none';
   }
 
-  async function handleLogin(e) {
-    e.preventDefault();
-    const username = document.getElementById('loginUsername').value.trim();
-    const password = document.getElementById('loginPassword').value;
-    const errorEl = document.getElementById('loginError');
-    const loginBtn = document.getElementById('loginBtn');
-
-    if (!username || !password) {
-      errorEl.textContent = 'Please enter both username and password';
-      errorEl.style.display = 'block';
-      return;
-    }
-
-    try {
-      loginBtn.disabled = true;
-      loginBtn.textContent = 'Signing in...';
-      errorEl.style.display = 'none';
-
-      const response = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, password })
-      });
-
-      const data = await response.json();
-
-      if (data.success && data.data.token) {
-        state.authToken = data.data.token;
-        localStorage.setItem('hrt_auth_token', state.authToken);
-        state.authenticated = true;
-        hideLoginOverlay();
-        loadSettings();
-        loadItems();
-        connectWebSocket();
-      } else {
-        errorEl.textContent = data.error || 'Invalid credentials. Please try again.';
-        errorEl.style.display = 'block';
-      }
-    } catch (error) {
-      console.error('Login error:', error);
-      errorEl.textContent = 'Connection failed. Please check your network and try again.';
-      errorEl.style.display = 'block';
-    } finally {
-      loginBtn.disabled = false;
-      loginBtn.textContent = 'Sign In';
-    }
-  }
-
   async function handleLogout() {
     if (!confirm('Are you sure you want to sign out?')) return;
-    try {
-      await fetch('/api/auth/logout', {
-        method: 'POST',
-        headers: { 'Authorization': `Bearer ${state.authToken}` }
-      });
-    } catch (error) {
-      console.error('Logout error:', error);
+    // 1. Invalidate the app session server-side (best effort, 3 s cap), then
+    //    drop local state
+    if (state.authToken) {
+      try {
+        await Promise.race([
+          fetch('/api/auth/logout', {
+            method: 'POST',
+            headers: { 'X-HRT-Token': state.authToken }
+          }),
+          new Promise((resolve) => setTimeout(resolve, 3000)),
+        ]);
+      } catch (error) {
+        console.error('Logout error:', error); // proceed with local cleanup anyway
+      }
     }
     state.authToken = '';
     state.authenticated = false;
     localStorage.removeItem('hrt_auth_token');
     if (state.ws) state.ws.close();
-    showLoginOverlay();
+    // 2. Full SSO logout: navigate to the IdP end-session endpoint so the
+    //    authentik session ends too — the next login (in ANY app) then runs
+    //    the full authentication flow (password + TOTP). Requires the
+    //    authentik provider's Invalidation flow = `default-invalidation-flow`
+    //    (contains the User Logout stage); with the default
+    //    `default-provider-invalidation-flow` the IdP session survives and
+    //    this is an app-local logout (next login would be silent).
+    if (state.ssoLogoutUrl) {
+      window.location.href = state.ssoLogoutUrl;
+    } else {
+      showLoginOverlay();
+    }
   }
 
   function getAuthHeaders() {
-    return { 'Authorization': `Bearer ${state.authToken}` };
+    return { 'X-HRT-Token': state.authToken };
   }
 
   // --- DOM References ---
@@ -1556,26 +1552,27 @@
     cacheDOMElements();
     setupEventListeners();
     
-    // Setup login form
-    const loginForm = document.getElementById('loginForm');
-    if (loginForm) {
-      loginForm.addEventListener('submit', handleLogin);
-    }
-    
     // Setup logout button
     const logoutBtn = document.getElementById('logoutBtn');
     if (logoutBtn) {
       logoutBtn.addEventListener('click', handleLogout);
     }
     
-    // Check authentication first before loading data
-    checkAuth().then((isAuthenticated) => {
-      if (isAuthenticated) {
-        loadSettings();
-        loadItems();
-        connectWebSocket();
-      }
-    });
+    // Fetch SSO status (logoutUrl for full SSO logout), then check the session
+    fetch('/api/auth/status')
+      .then((response) => response.json())
+      .then((data) => { state.ssoLogoutUrl = data.logoutUrl || null; })
+      .catch(() => { /* best-effort; logout falls back to app-local */ })
+      .finally(() => {
+        // Check authentication first before loading data
+        checkAuth().then((isAuthenticated) => {
+          if (isAuthenticated) {
+            loadSettings();
+            loadItems();
+            connectWebSocket();
+          }
+        });
+      });
   }
 
   // Start the app when DOM is ready

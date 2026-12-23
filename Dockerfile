@@ -22,6 +22,7 @@ COPY package*.json ./
 
 # Copy application source
 COPY server/ ./server/
+COPY lib/ ./lib/
 COPY public/ ./public/
 
 # Create data and certs directories and set permissions
