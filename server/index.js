@@ -1,4 +1,4 @@
-const BUILD_TIMESTAMP = '2026-12-23T04:45:46Z';
+const BUILD_TIMESTAMP = '2026-12-23T08:25:00Z';
 
 const express = require('express');
 const http = require('http');
@@ -585,7 +585,9 @@ async function startServer() {
     console.log(`[Startup] All env vars with BACKUP/RESTORE prefix:`);
     for (const [key, val] of Object.entries(process.env)) {
       if (key.includes('BACKUP') || key.includes('RESTORE')) {
-        const masked = key.includes('TOKEN') ? `${val.substring(0, 8)}...${val.substring(val.length - 4)}` : val;
+        // Mask credential-like values: TOKEN plus KEY/SECRET (Dropbox app key/secret) — 2026-12-23 security retest
+        const sensitive = key.includes('TOKEN') || key.includes('KEY') || key.includes('SECRET');
+        const masked = sensitive ? `${val.substring(0, 8)}...${val.substring(val.length - 4)}` : val;
         console.log(`[Startup]   ${key} = "${masked}"`);
       }
     }
